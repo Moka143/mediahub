@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 
 /// A media_kit [Player] with no libmpv behind it, for player tests.
 ///
@@ -22,6 +23,8 @@ class FakePlayer implements Player {
   final buffer = StreamController<Duration>.broadcast();
   final track = StreamController<Track>.broadcast();
   final tracks = StreamController<Tracks>.broadcast();
+  final subtitle = StreamController<List<String>>.broadcast();
+  final audioDevices = StreamController<List<AudioDevice>>.broadcast();
   final log = StreamController<PlayerLog>.broadcast();
   final error = StreamController<String>.broadcast();
 
@@ -70,12 +73,12 @@ class FakePlayer implements Player {
     const Stream<VideoParams>.empty(),
     const Stream<double?>.empty(),
     const Stream<AudioDevice>.empty(),
-    const Stream<List<AudioDevice>>.empty(),
+    audioDevices.stream,
     track.stream,
     tracks.stream,
     const Stream<int?>.empty(),
     const Stream<int?>.empty(),
-    const Stream<List<String>>.empty(),
+    subtitle.stream,
     log.stream,
     error.stream,
   );
@@ -127,6 +130,8 @@ class FakePlayer implements Player {
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
     calls.add('setSubtitleTrack ${track.id}');
     subtitleTracksSet.add(track);
+    final native = platform;
+    if (native is FakeNativePlayer) native.onSubtitleTrack(track);
   }
 
   @override
@@ -147,10 +152,70 @@ class FakePlayer implements Player {
     await buffer.close();
     await track.close();
     await tracks.close();
+    await subtitle.close();
+    await audioDevices.close();
     await log.close();
     await error.close();
   }
 
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The mpv behind a [FakePlayer]: its properties and commands.
+///
+/// Give it to [FakePlayer.platform] for a test of what the app asks mpv
+/// itself. Everything goes into the player's [FakePlayer.calls].
+class FakeNativePlayer implements NativePlayer {
+  FakeNativePlayer(this.player);
+
+  final FakePlayer player;
+
+  final Map<String, String> properties = {'sid': 'no', 'aid': '1'};
+
+  /// Subtitle paths mpv cannot read.
+  final Set<String> unreadableSubtitles = {};
+
+  int _lastSubtitleId = 0;
+
+  /// What mpv does with a track media_kit hands it: a path becomes a new
+  /// track if it can be read, and nothing changes if it cannot.
+  void onSubtitleTrack(SubtitleTrack track) {
+    if (!track.uri) {
+      properties['sid'] = track.id;
+    } else if (!unreadableSubtitles.contains(track.id)) {
+      properties['sid'] = '${++_lastSubtitleId}';
+    }
+  }
+
+  @override
+  Future<void> setProperty(
+    String property,
+    String value, {
+    bool waitForInitialization = true,
+  }) async {
+    player.calls.add('$property=$value');
+    properties[property] = value;
+  }
+
+  @override
+  Future<String> getProperty(
+    String property, {
+    bool waitForInitialization = true,
+  }) async => properties[property] ?? '';
+
+  @override
+  Future<void> command(
+    List<String> command, {
+    bool waitForInitialization = true,
+  }) async => player.calls.add(command.join(' '));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A video surface that is never drawn.
+class FakeVideoController implements VideoController {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

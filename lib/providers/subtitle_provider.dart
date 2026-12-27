@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/local_media_file.dart';
+import '../models/subtitle_style.dart';
 import '../services/app_logger.dart';
 import '../services/opensubtitles_service.dart';
 import '../utils/platform_utils.dart';
+import 'player_provider.dart';
 import 'settings_provider.dart';
 
 /// Provider for OpenSubtitles service
@@ -158,9 +161,14 @@ final sidecarSubtitlesProvider =
 /// selected for the playing video, and the per-file memory of that choice.
 class CurrentExternalSubtitleNotifier extends Notifier<Subtitle?> {
   static const _prefsKeyPrefix = 'subtitle_pref:';
+  static const _delayField = 'delayMs';
 
   /// [subtitleCacheKeyFor] the playing file, set by [beginFile].
   String? _fileKey;
+
+  /// The playing file's name, for telling which subtitles were made for it.
+  String get fileName => _fileName;
+  String _fileName = '';
 
   @override
   Subtitle? build() => null;
@@ -174,6 +182,7 @@ class CurrentExternalSubtitleNotifier extends Notifier<Subtitle?> {
   /// video's subtitles onto the new one.
   void beginFile(LocalMediaFile file) {
     _fileKey = subtitleCacheKeyFor(file);
+    _fileName = file.fileName;
     state = null;
   }
 
@@ -187,16 +196,23 @@ class CurrentExternalSubtitleNotifier extends Notifier<Subtitle?> {
 
   /// The user picked [subtitle]: select it, and save it so the next playback
   /// of the same file loads it again.
+  ///
+  /// A shift made for another subtitle does not carry over to this one.
   Future<void> choose(Subtitle subtitle) async {
+    if (state?.id != subtitle.id) {
+      ref.read(subtitleDelayProvider.notifier).reset();
+    }
     state = subtitle;
     final key = _fileKey;
-    if (key != null) await persist(key, subtitle);
+    if (key == null) return;
+    await persist(key, subtitle, delay: ref.read(subtitleDelayProvider));
   }
 
   /// The user turned subtitles off or picked an embedded track: select no
   /// external subtitle, and stop restoring the saved one for this file — the
   /// saved choice is whatever was picked last.
   Future<void> chooseNone() async {
+    ref.read(subtitleDelayProvider.notifier).reset();
     state = null;
     final key = _fileKey;
     if (key == null) return;
@@ -214,13 +230,34 @@ class CurrentExternalSubtitleNotifier extends Notifier<Subtitle?> {
     return key == null ? null : loadFor(key);
   }
 
+  /// Save [delay] with the selected subtitle, so it is in step the next time
+  /// too. Only an external subtitle is remembered, so only its shift is.
+  Future<void> saveDelay(Duration delay) async {
+    final key = _fileKey;
+    final subtitle = state;
+    if (key == null || subtitle == null) return;
+    await persist(key, subtitle, delay: delay);
+  }
+
+  /// The shift saved with [savedForCurrentFile].
+  Duration savedDelayForCurrentFile() {
+    final key = _fileKey;
+    final delay = key == null ? null : _savedJson(key)?[_delayField];
+    return Duration(milliseconds: delay is int ? delay : 0);
+  }
+
   /// Persist the user's choice so we can auto-load it on the next playback
   /// of the same video. Silent on failure — persistence is a nice-to-have.
-  Future<void> persist(String cacheKey, Subtitle subtitle) async {
+  Future<void> persist(
+    String cacheKey,
+    Subtitle subtitle, {
+    Duration delay = Duration.zero,
+  }) async {
     try {
       final prefs = ref.read(sharedPreferencesProvider);
       final payload = {
         ...subtitle.toJson(),
+        if (delay != Duration.zero) _delayField: delay.inMilliseconds,
         'savedAt': DateTime.now().millisecondsSinceEpoch,
       };
       await prefs.setString('$_prefsKeyPrefix$cacheKey', jsonEncode(payload));
@@ -231,12 +268,16 @@ class CurrentExternalSubtitleNotifier extends Notifier<Subtitle?> {
 
   /// Look up a previously-persisted subtitle for the given cache key.
   Subtitle? loadFor(String cacheKey) {
+    final json = _savedJson(cacheKey);
+    return json == null ? null : Subtitle.fromJson(json);
+  }
+
+  Map<String, dynamic>? _savedJson(String cacheKey) {
     try {
       final prefs = ref.read(sharedPreferencesProvider);
       final raw = prefs.getString('$_prefsKeyPrefix$cacheKey');
       if (raw == null) return null;
-      final json = jsonDecode(raw) as Map<String, dynamic>;
-      return Subtitle.fromJson(json);
+      return jsonDecode(raw) as Map<String, dynamic>;
     } catch (e) {
       AppLog.e('[Subtitles] Failed to load for $cacheKey: $e');
       return null;
@@ -247,4 +288,84 @@ class CurrentExternalSubtitleNotifier extends Notifier<Subtitle?> {
 final currentExternalSubtitleProvider =
     NotifierProvider<CurrentExternalSubtitleNotifier, Subtitle?>(
       CurrentExternalSubtitleNotifier.new,
+    );
+
+/// How much later than their own timing the subtitles show; negative is
+/// earlier. For the file now playing — a shift fits one subtitle on one copy
+/// of a video, so it is reset with either and saved with the choice.
+class SubtitleDelayNotifier extends Notifier<Duration> {
+  /// One press of G or H, and the small buttons.
+  static const Duration step = Duration(milliseconds: 100);
+
+  /// The big buttons.
+  static const Duration bigStep = Duration(seconds: 1);
+
+  static const Duration _limit = Duration(minutes: 10);
+
+  @override
+  Duration build() => Duration.zero;
+
+  /// The user moved the subtitles by [amount].
+  void shift(Duration amount) => set(state + amount);
+
+  /// The user asked for [delay]: apply it, and save it with the subtitle.
+  void set(Duration delay) {
+    apply(delay);
+    unawaited(
+      ref.read(currentExternalSubtitleProvider.notifier).saveDelay(state),
+    );
+  }
+
+  /// Apply [delay] without saving it.
+  void apply(Duration delay) {
+    final next = delay > _limit
+        ? _limit
+        : delay < -_limit
+        ? -_limit
+        : delay;
+    if (next == state) return;
+    state = next;
+    unawaited(ref.read(playerServiceProvider).setSubtitleDelay(next));
+  }
+
+  /// Back to the subtitle's own timing.
+  void reset() => apply(Duration.zero);
+}
+
+final subtitleDelayProvider = NotifierProvider<SubtitleDelayNotifier, Duration>(
+  SubtitleDelayNotifier.new,
+);
+
+/// How subtitles look, for every video.
+class SubtitleStyleNotifier extends Notifier<SubtitleStyle> {
+  static const _prefsKey = 'subtitle_style';
+
+  @override
+  SubtitleStyle build() {
+    try {
+      final raw = ref.read(sharedPreferencesProvider).getString(_prefsKey);
+      if (raw == null) return const SubtitleStyle();
+      return SubtitleStyle.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      AppLog.w('[Subtitles] Could not read the saved look: $e');
+      return const SubtitleStyle();
+    }
+  }
+
+  Future<void> set(SubtitleStyle style) async {
+    if (style == state) return;
+    state = style;
+    try {
+      await ref
+          .read(sharedPreferencesProvider)
+          .setString(_prefsKey, jsonEncode(style.toJson()));
+    } catch (e) {
+      AppLog.e('[Subtitles] Could not save the look: $e');
+    }
+  }
+}
+
+final subtitleStyleProvider =
+    NotifierProvider<SubtitleStyleNotifier, SubtitleStyle>(
+      SubtitleStyleNotifier.new,
     );

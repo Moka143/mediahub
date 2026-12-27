@@ -6,6 +6,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../providers/player_provider.dart';
 import '../providers/subtitle_provider.dart';
+import '../services/app_logger.dart';
 
 /// Fullscreen for the video player, and the platform quirks it has to work
 /// around.
@@ -100,7 +101,11 @@ mixin PlayerWindowChrome<T extends ConsumerStatefulWidget> on ConsumerState<T> {
     await Future<void>.delayed(_surfaceSettleDelay);
     if (!mounted) return;
     if (externalSub != null) {
-      await playerService.loadExternalSubtitle(externalSub.url);
+      try {
+        await playerService.loadExternalSubtitle(externalSub.url);
+      } catch (e) {
+        AppLog.w('[Subtitles] Could not re-apply after full screen: $e');
+      }
     } else if (isRealTrackId(embeddedSub.id)) {
       await playerService.setSubtitleTrack(embeddedSub);
     }

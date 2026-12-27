@@ -22,6 +22,7 @@ import '../widgets/next_episode_overlay.dart';
 import '../widgets/player/player_error_overlay.dart';
 import '../widgets/player/player_keyboard.dart';
 import '../widgets/player/player_overlay_stack.dart';
+import '../widgets/player/player_subtitles.dart';
 import '../widgets/streaming_status_indicator.dart';
 import '../widgets/video_controls.dart';
 import '_player_next_episode_controller.dart';
@@ -267,6 +268,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen>
     final query = ref.read(subtitleContextProvider.notifier)..clear();
     ref.read(currentExternalSubtitleProvider.notifier).beginFile(widget.file);
     ref.read(sidecarSubtitlesProvider.notifier).set(const []);
+    ref.read(subtitleDelayProvider.notifier).reset();
 
     final movieImdbId = widget.movieImdbId;
     final showImdbId = widget.showImdbId;
@@ -350,14 +352,18 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen>
       final sidecars = [for (final path in paths) sidecarSubtitle(path)];
       sidecarList.set(sidecars);
 
-      final chosen =
-          selection.savedForCurrentFile() ??
-          (sidecars.isEmpty ? null : sidecars.first);
+      final saved = selection.savedForCurrentFile();
+      final chosen = saved ?? (sidecars.isEmpty ? null : sidecars.first);
       if (chosen == null || chosen.url.isEmpty) return;
 
       await _playerService.loadExternalSubtitle(chosen.url);
       if (!mounted) return;
       selection.set(chosen);
+      if (saved != null) {
+        ref
+            .read(subtitleDelayProvider.notifier)
+            .apply(selection.savedDelayForCurrentFile());
+      }
       AppLog.d('[Subtitles] Auto-loaded ${chosen.langName ?? chosen.lang}');
     } catch (e) {
       AppLog.e('[Subtitles] Auto-load failed: $e');
@@ -628,9 +634,18 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen>
           onHover: (_) => onUserInteraction(),
           child: PlayerOverlayStack(
             video: _mediaOpened
-                ? Video(
-                    controller: ref.watch(videoControllerProvider),
-                    controls: NoVideoControls,
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Video(
+                        controller: ref.watch(videoControllerProvider),
+                        controls: NoVideoControls,
+                        subtitleViewConfiguration:
+                            const SubtitleViewConfiguration(visible: false),
+                      ),
+                      const PlayerSubtitles(),
+                      const SubtitleDelayHint(),
+                    ],
                   )
                 : null,
             showBuffering: isBuffering,

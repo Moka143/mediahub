@@ -9,6 +9,8 @@ enum PlayerShortcutAction {
   volumeUp,
   volumeDown,
   toggleMute,
+  subtitlesEarlier,
+  subtitlesLater,
   toggleFullscreen,
 
   /// Esc: dismiss the Up Next card, else leave full screen, else close.
@@ -35,7 +37,8 @@ class PlayerShortcut {
 
   /// The key presses that trigger [action]. Held keys do not repeat it:
   /// each seek re-opens the stream at a new offset, so a held arrow became a
-  /// storm of abandoned reads.
+  /// storm of abandoned reads. The subtitle keys do — they read nothing, and
+  /// a shift can be many steps.
   final List<ShortcutActivator> activators;
 }
 
@@ -96,6 +99,18 @@ const List<PlayerShortcut> kPlayerShortcuts = [
     activators: [
       SingleActivator(LogicalKeyboardKey.keyM, includeRepeats: false),
     ],
+  ),
+  PlayerShortcut(
+    keys: ['G'],
+    label: 'Subtitles 0.1 seconds earlier',
+    action: PlayerShortcutAction.subtitlesEarlier,
+    activators: [SingleActivator(LogicalKeyboardKey.keyG)],
+  ),
+  PlayerShortcut(
+    keys: ['H'],
+    label: 'Subtitles 0.1 seconds later',
+    action: PlayerShortcutAction.subtitlesLater,
+    activators: [SingleActivator(LogicalKeyboardKey.keyH)],
   ),
   PlayerShortcut(
     keys: ['F'],

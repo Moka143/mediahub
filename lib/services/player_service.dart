@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
@@ -15,6 +16,31 @@ import '../utils/formatters.dart';
 import '../utils/platform_utils.dart';
 import '../utils/poll_loop.dart';
 import 'app_logger.dart';
+import 'audio_output_guard.dart';
+
+/// The title external subtitles are added to mpv under, which is how
+/// `subtitleTracksProvider` tells them from the file's own tracks: media_kit
+/// does not pass on mpv's `external` flag.
+const String externalSubtitleTitle = 'mediahub:external';
+
+/// Whether [track] is a series of pictures (Blu-ray, DVD, DVB) rather than
+/// text.
+bool isPictureSubtitle(SubtitleTrack track) => const {
+  'hdmv_pgs_subtitle',
+  'dvd_subtitle',
+  'dvb_subtitle',
+  'xsub',
+}.contains(track.codec);
+
+/// An external subtitle mpv could not load.
+class SubtitleLoadException implements Exception {
+  const SubtitleLoadException(this.path);
+
+  final String path;
+
+  @override
+  String toString() => 'SubtitleLoadException: $path';
+}
 
 /// Whether an mpv log line means [mediaUri] cannot be played, and why.
 ///
@@ -87,6 +113,9 @@ class PlayerService {
   /// How far ← / → and the skip buttons jump.
   static const Duration seekStep = Duration(seconds: 10);
 
+  /// How long an external subtitle waits for its video to finish opening.
+  static const Duration _subtitleOpenWait = Duration(seconds: 30);
+
   /// How much ↑ / ↓ change the volume, on mpv's 0–100 scale.
   static const double volumeStep = 10;
 
@@ -107,6 +136,16 @@ class PlayerService {
       StreamController<PlaybackFailure>.broadcast();
   bool _failureReported = false;
   int _generation = 0;
+
+  /// Made with the first file opened.
+  AudioOutputGuard? _audioGuard;
+
+  /// The external subtitle mpv has loaded for this file: its track id, and
+  /// the path or URL it came from.
+  ({String id, String path})? _externalSubtitle;
+
+  /// The last subtitle load asked for; each waits for the one before.
+  Future<void> _subtitleLoads = Future<void>.value();
 
   /// Volume to come back to on unmute: the last level above zero, however
   /// it was set. Mute used to toggle between 0 and 100, so muting at 30 and
@@ -155,6 +194,9 @@ class PlayerService {
     _progressSave.stop();
     _currentFile = null;
     _currentMediaUri = null;
+    _externalSubtitle = null;
+
+    if (_player.platform is NativePlayer) _attachVideoOutput();
 
     // Hard-reset the global player before loading a new file. Without this
     // the previous session's `playing=true, position>0` leaks into the new
@@ -193,6 +235,8 @@ class PlayerService {
     final platform = _player.platform;
     if (platform is NativePlayer) {
       await _applyVideoDecoding(ref.read(videoDecodingProvider));
+      await (_audioGuard ??= AudioOutputGuard(player: _player)).begin();
+      await _drawPictureSubtitles(false);
       await _tuneForSource(
         platform,
         isStreaming: isStreaming,
@@ -224,6 +268,21 @@ class PlayerService {
 
     // Start auto-save timer
     _startProgressSaveTimer();
+  }
+
+  /// Make sure mpv has somewhere to draw before it is given a file.
+  ///
+  /// Once a controller exists, media_kit holds `open()` until its surface is
+  /// ready. The player screen only created it *after* the open, to show it —
+  /// so on the first play of every run mpv went looking for a screen that
+  /// was not there yet, said "No render context set", dropped the video
+  /// track and played the sound over a black picture. Closing and reopening
+  /// worked, because by then the controller existed.
+  void _attachVideoOutput() {
+    ref.read(videoControllerProvider);
+    // The controller sets itself up after the next frame, and `open()` waits
+    // for it: make sure there is one.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   /// Point mpv's `hwdec` at [decoding].
@@ -553,6 +612,29 @@ class PlayerService {
   /// Set subtitle track
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
     await _player.setSubtitleTrack(track);
+    await _drawPictureSubtitles(isPictureSubtitle(track));
+  }
+
+  /// Show subtitles [delay] later than the file says, or earlier when it is
+  /// negative. Applies to every kind of subtitle, and stays until changed.
+  Future<void> setSubtitleDelay(Duration delay) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    await platform.setProperty(
+      'sub-delay',
+      (delay.inMilliseconds / 1000).toStringAsFixed(3),
+    );
+  }
+
+  /// Have mpv draw subtitles into the picture, or not.
+  ///
+  /// The app draws text itself, from the words mpv reports, so mpv's own
+  /// drawing is off. Picture subtitles have no words to report: with it off,
+  /// choosing one showed nothing at all.
+  Future<void> _drawPictureSubtitles(bool draw) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    await platform.setProperty('sub-visibility', draw ? 'yes' : 'no');
   }
 
   /// Set audio track
@@ -560,16 +642,75 @@ class PlayerService {
     await _player.setAudioTrack(track);
   }
 
-  /// Load external subtitle file
-  Future<void> loadExternalSubtitle(String path) async {
-    await _player.setSubtitleTrack(SubtitleTrack.uri(path));
+  /// Load an external subtitle, by path or URL, and show it in place of the
+  /// one loaded before. Throws [SubtitleLoadException] when mpv cannot read
+  /// it, leaving what was showing as it was.
+  ///
+  /// One at a time: which track is the new one is read off mpv around the
+  /// load, and two running at once would each see the other's.
+  Future<void> loadExternalSubtitle(String path) {
+    final load = _subtitleLoads.then((_) => _loadExternalSubtitle(path));
+    _subtitleLoads = load.then<void>((_) {}, onError: (_) {});
+    return load;
+  }
+
+  Future<void> _loadExternalSubtitle(String path) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) {
+      await _player.setSubtitleTrack(SubtitleTrack.uri(path));
+      return;
+    }
+    final generation = _generation;
+    if (_player.state.duration == Duration.zero) {
+      // mpv turns a subtitle away while it is still opening the video, which
+      // for a stream takes seconds.
+      try {
+        await _player.stream.duration
+            .firstWhere((d) => d > Duration.zero)
+            .timeout(_subtitleOpenWait);
+      } catch (_) {
+        // Try anyway; a refusal is reported below.
+      }
+    }
+    if (generation != _generation) return;
+    final previous = _externalSubtitle;
+
+    // Already loaded — full screen re-applies the selection. Adding it again
+    // downloaded it again, and left mpv another copy each time.
+    if (previous != null && previous.path == path) {
+      await setSubtitleTrack(
+        SubtitleTrack(previous.id, externalSubtitleTitle, null),
+      );
+      if (await platform.getProperty('sid') == previous.id) return;
+    }
+
+    final before = await platform.getProperty('sid');
+    await _player.setSubtitleTrack(
+      SubtitleTrack.uri(path, title: externalSubtitleTitle),
+    );
+    if (generation != _generation) return;
+
+    // media_kit reports the track as selected whether or not mpv could read
+    // it. mpv itself only moves to a new track when there is one.
+    final id = await platform.getProperty('sid');
+    if (id == before || int.tryParse(id) == null) {
+      await _player.setSubtitleTrack(
+        before.isEmpty ? SubtitleTrack.no() : SubtitleTrack(before, null, null),
+      );
+      throw SubtitleLoadException(path);
+    }
+    _externalSubtitle = (id: id, path: path);
+    await _drawPictureSubtitles(false);
+    if (previous != null) await platform.command(['sub-remove', previous.id]);
   }
 
   /// Stop playback and save progress
   Future<void> stop() async {
     _generation++;
     _progressSave.stop();
+    _audioGuard?.end();
     _currentMediaUri = null;
+    _externalSubtitle = null;
     unawaited(_firstPlaySubscription?.cancel());
     _firstPlaySubscription = null;
     if (!(_firstPlayCompleter?.isCompleted ?? true)) {
@@ -632,6 +773,7 @@ class PlayerService {
   /// Dispose resources
   void dispose() {
     _progressSave.dispose();
+    _audioGuard?.dispose();
     unawaited(_firstPlaySubscription?.cancel());
     unawaited(_logSubscription?.cancel());
     unawaited(_failures.close());

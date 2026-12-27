@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/player_provider.dart';
+import '../../providers/subtitle_provider.dart';
 import '../../services/player_service.dart';
 import '../shortcuts_help_dialog.dart';
 import 'player_shortcuts.dart';
@@ -67,6 +68,8 @@ bool handlePlayerKeyEvent(
     case PlayerShortcutAction.volumeUp:
     case PlayerShortcutAction.volumeDown:
     case PlayerShortcutAction.toggleMute:
+    case PlayerShortcutAction.subtitlesEarlier:
+    case PlayerShortcutAction.subtitlesLater:
       break;
   }
 
@@ -93,6 +96,14 @@ bool handlePlayerKeyEvent(
     case PlayerShortcutAction.toggleMute:
       unawaited(playerService.toggleMute());
       onUserInteraction();
+    case PlayerShortcutAction.subtitlesEarlier:
+      ref
+          .read(subtitleDelayProvider.notifier)
+          .shift(-SubtitleDelayNotifier.step);
+    case PlayerShortcutAction.subtitlesLater:
+      ref
+          .read(subtitleDelayProvider.notifier)
+          .shift(SubtitleDelayNotifier.step);
     case PlayerShortcutAction.back:
     case PlayerShortcutAction.toggleFullscreen:
     case PlayerShortcutAction.showShortcuts:

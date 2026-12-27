@@ -29,7 +29,7 @@ Browse the TMDB catalog, pick a torrent, and stream it directly in the built-in 
 - Source picker when multiple torrents are available
 - Sparse-file-aware playback health monitor — auto-pauses near the download edge and recovers from decoder stalls without freezing
 - Honest seek-bar buffer indicator showing actual on-disk progress, not the demuxer cache
-- Subtitles via OpenSubtitles plus sidecar `.srt` files
+- Subtitles via OpenSubtitles (every version per language) plus sidecar `.srt` files, with timing, size and position controls
 - Continue Watching row with resume-where-you-left-off
 - Binge mode with "Up Next" countdown overlay between episodes
 - Uncluttered picture — no overlay on the video itself; double-click anywhere to play/pause, transport controls live in the bottom bar

@@ -16,6 +16,8 @@ import '../../utils/feedback_utils.dart';
 import '../common/mediahub_chip.dart';
 import '../common/mediahub_picker_sheet.dart';
 import '../editorial/editorial.dart';
+import 'player_subtitles.dart';
+import 'subtitle_settings_panel.dart';
 
 /// Subtitle track selector button with OpenSubtitles support
 class SubtitleButton extends ConsumerWidget {
@@ -95,12 +97,24 @@ class SubtitleButton extends ConsumerWidget {
   }
 }
 
-/// The body of the subtitle picker: Off, the file's own tracks, files found
-/// beside the video, and OpenSubtitles by language.
-class _SubtitleMenu extends ConsumerWidget {
+/// The body of the subtitle picker: the settings, Off, the file's own tracks,
+/// files found beside the video, and OpenSubtitles by language.
+class _SubtitleMenu extends ConsumerStatefulWidget {
   const _SubtitleMenu({required this.embeddedTracks});
 
   final List<SubtitleTrack> embeddedTracks;
+
+  @override
+  ConsumerState<_SubtitleMenu> createState() => _SubtitleMenuState();
+}
+
+class _SubtitleMenuState extends ConsumerState<_SubtitleMenu> {
+  /// The language whose subtitles are listed. Null until one is tapped,
+  /// which lists the language of the subtitle in use, if any.
+  String? _language;
+
+  /// The heading over the listed language's subtitles.
+  final GlobalKey _versionsKey = GlobalKey();
 
   static const EdgeInsets _sectionPadding = EdgeInsets.only(
     left: AppSpacing.xxl,
@@ -109,7 +123,8 @@ class _SubtitleMenu extends ConsumerWidget {
   );
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final embeddedTracks = widget.embeddedTracks;
     final currentEmbeddedTrack = ref.watch(currentSubtitleTrackProvider).value;
     final currentExternalSub = ref.watch(currentExternalSubtitleProvider);
     final sidecars = ref.watch(sidecarSubtitlesProvider);
@@ -119,24 +134,32 @@ class _SubtitleMenu extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         PickerSheetTile(
+          icon: Icons.tune_rounded,
+          title: 'Subtitle settings',
+          subtitle:
+              'Timing, size, position · '
+              '${subtitleDelayLabel(ref.watch(subtitleDelayProvider))}',
+          onTap: () => _openSettings(context),
+        ),
+        PickerSheetTile(
           icon: Icons.close_rounded,
           title: 'Off',
           selected:
               currentEmbeddedTrack == SubtitleTrack.no() &&
               currentExternalSub == null,
-          onTap: () => _pickEmbedded(context, ref, SubtitleTrack.no()),
+          onTap: () => _pickEmbedded(context, SubtitleTrack.no()),
         ),
         if (embeddedTracks.isNotEmpty) ...[
           const PickerSheetSection(label: 'IN THE VIDEO'),
           for (final track in embeddedTracks)
             PickerSheetTile(
               icon: Icons.subtitles_rounded,
-              title: track.title ?? track.language ?? 'Track ${track.id}',
-              subtitle: track.title != null ? track.language : null,
+              title: track.title ?? _languageOf(track) ?? 'Track ${track.id}',
+              subtitle: _embeddedDetails(track),
               selected:
                   currentEmbeddedTrack?.id == track.id &&
                   currentExternalSub == null,
-              onTap: () => _pickEmbedded(context, ref, track),
+              onTap: () => _pickEmbedded(context, track),
             ),
         ],
         if (sidecars.isNotEmpty) ...[
@@ -148,18 +171,31 @@ class _SubtitleMenu extends ConsumerWidget {
               selected: currentExternalSub?.id == sidecar.id,
               onTap: () => currentExternalSub?.id == sidecar.id
                   ? Navigator.pop(context)
-                  : _pickExternal(context, ref, sidecar),
+                  : _pickExternal(context, sidecar),
             ),
         ],
-        ..._openSubtitlesSection(context, ref, currentExternalSub),
+        ..._openSubtitlesSection(context, currentExternalSub),
       ],
     );
   }
 
-  /// OpenSubtitles results, one chip per language — or why there are none.
+  static String? _languageOf(SubtitleTrack track) {
+    final code = track.language;
+    return code == null ? null : Subtitle.getLanguageName(code);
+  }
+
+  static String? _embeddedDetails(SubtitleTrack track) {
+    final details = [
+      if (track.title != null) ?_languageOf(track),
+      if (isPictureSubtitle(track)) 'Picture: only its timing can change',
+    ];
+    return details.isEmpty ? null : details.join(' · ');
+  }
+
+  /// OpenSubtitles results: one chip per language, and under them every
+  /// subtitle there is in the chosen one — or why there are none.
   List<Widget> _openSubtitlesSection(
     BuildContext context,
-    WidgetRef ref,
     Subtitle? currentExternalSub,
   ) {
     final openSubtitlesAsync = ref.watch(availableSubtitlesProvider);
@@ -178,8 +214,13 @@ class _SubtitleMenu extends ConsumerWidget {
       ];
     }
 
-    bool isCurrent(List<Subtitle> group) =>
-        group.any((s) => s.id == currentExternalSub?.id);
+    final byLanguage = _groupSubtitlesByLanguage(openSubtitles);
+    final language =
+        _language ??
+        byLanguage.entries
+            .where((e) => e.value.any((s) => s.id == currentExternalSub?.id))
+            .firstOrNull
+            ?.key;
 
     return [
       Padding(
@@ -212,24 +253,103 @@ class _SubtitleMenu extends ConsumerWidget {
                 spacing: AppSpacing.sm,
                 runSpacing: AppSpacing.sm,
                 children: [
-                  for (final entry in _groupSubtitlesByLanguage(
-                    openSubtitles,
-                  ).entries)
+                  for (final MapEntry(:key, :value) in byLanguage.entries)
                     MediaHubFilterChip(
-                      label: entry.key,
-                      selected: isCurrent(entry.value),
-                      onTap: () => isCurrent(entry.value)
-                          ? Navigator.pop(context)
-                          : _pickExternal(context, ref, entry.value.first),
+                      label: key,
+                      count: value.length > 1 ? value.length : null,
+                      selected: key == language,
+                      onTap: () =>
+                          _tapLanguage(context, key, value, currentExternalSub),
                     ),
                 ],
               ),
       ),
+      ..._versions(context, byLanguage[language], currentExternalSub),
     ];
   }
 
+  /// List a language's subtitles, or load the only one it has.
+  void _tapLanguage(
+    BuildContext context,
+    String language,
+    List<Subtitle> subtitles,
+    Subtitle? current,
+  ) {
+    if (subtitles.length > 1) {
+      setState(() => _language = language);
+      // With forty languages the list opens below the bottom of the sheet,
+      // where the tap would look like it did nothing.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final heading = _versionsKey.currentContext;
+        if (heading == null) return;
+        unawaited(
+          Scrollable.ensureVisible(heading, duration: AppDuration.normal),
+        );
+      });
+    } else if (subtitles.single.id == current?.id) {
+      Navigator.pop(context);
+    } else {
+      _pickExternal(context, subtitles.single);
+    }
+  }
+
+  /// Every subtitle of one language, the likeliest fit for this video first.
+  /// They used to be reduced to whichever OpenSubtitles listed first, with no
+  /// way to reach the rest when that one was out of step.
+  List<Widget> _versions(
+    BuildContext context,
+    List<Subtitle>? subtitles,
+    Subtitle? current,
+  ) {
+    if (subtitles == null || subtitles.length < 2) return const [];
+    final fileName = ref
+        .read(currentExternalSubtitleProvider.notifier)
+        .fileName;
+    return [
+      PickerSheetSection(
+        key: _versionsKey,
+        label: (subtitles.first.langName ?? subtitles.first.lang).toUpperCase(),
+      ),
+      for (final (index, subtitle) in bestMatchesFirst(
+        subtitles,
+        fileName,
+      ).indexed)
+        PickerSheetTile(
+          icon: Icons.subtitles_rounded,
+          title: subtitle.release ?? 'Version ${index + 1}',
+          subtitle: _versionDetails(subtitle, fileName),
+          selected: subtitle.id == current?.id,
+          onTap: () => subtitle.id == current?.id
+              ? Navigator.pop(context)
+              : _pickExternal(context, subtitle),
+        ),
+    ];
+  }
+
+  static String? _versionDetails(Subtitle subtitle, String fileName) {
+    final score = subtitleMatchScore(subtitle, fileName);
+    final fps = subtitle.fpsMilli;
+    final details = [
+      if (score >= goodSubtitleMatch) 'Matches this video',
+      if (score < 0) 'Another episode',
+      ?subtitle.format,
+      if (fps != null) '${_trimmedFps(fps)} fps',
+    ];
+    return details.isEmpty ? null : details.join(' · ');
+  }
+
+  /// 23976 → `23.976`, 25000 → `25`.
+  static String _trimmedFps(int milli) =>
+      (milli / 1000).toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+
+  /// The sheet covers the subtitles, so it makes way for the panel.
+  void _openSettings(BuildContext context) {
+    final navigator = Navigator.of(context)..pop();
+    unawaited(SubtitleSettingsPanel.show(navigator.context));
+  }
+
   /// Off, or one of the file's own tracks.
-  void _pickEmbedded(BuildContext context, WidgetRef ref, SubtitleTrack track) {
+  void _pickEmbedded(BuildContext context, SubtitleTrack track) {
     unawaited(ref.read(playerServiceProvider).setSubtitleTrack(track));
     unawaited(ref.read(currentExternalSubtitleProvider.notifier).chooseNone());
     Navigator.pop(context);
@@ -244,7 +364,7 @@ class _SubtitleMenu extends ConsumerWidget {
   /// appeared, but the choice was never recorded or saved, and a real load
   /// failure showed nothing because its snackbar went to the closed sheet's
   /// context.
-  void _pickExternal(BuildContext context, WidgetRef ref, Subtitle subtitle) {
+  void _pickExternal(BuildContext context, Subtitle subtitle) {
     final player = ref.read(playerServiceProvider);
     final selection = ref.read(currentExternalSubtitleProvider.notifier);
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -259,8 +379,7 @@ class _SubtitleMenu extends ConsumerWidget {
     );
   }
 
-  /// One entry per language: English first, then A–Z. Multiple
-  /// OpenSubtitles files for the same language collapse to the first.
+  /// The subtitles of each language: English first, then A–Z.
   Map<String, List<Subtitle>> _groupSubtitlesByLanguage(
     List<Subtitle> subtitles,
   ) {

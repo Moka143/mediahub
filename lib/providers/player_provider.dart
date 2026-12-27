@@ -45,9 +45,10 @@ final playerProvider = Provider<Player>((ref) {
 
 /// Provider for video controller
 ///
-/// Created on the first play, after `PlayerService.openFile` has set mpv's
-/// `hwdec` — and creating it sets `hwdec` again. Left at media_kit's default
-/// ("auto") that undid the user's choice for the first file of every run.
+/// Created by `PlayerService.openFile` on the first play, before the file is
+/// opened — see `_attachVideoOutput` there for what happened when it was not.
+/// Creating it sets mpv's `hwdec`: left at media_kit's default ("auto") that
+/// undid the user's choice for the first file of every run.
 final videoControllerProvider = Provider<VideoController>((ref) {
   final player = ref.watch(playerProvider);
   _globalVideoController ??= VideoController(
@@ -115,13 +116,15 @@ final playbackRateProvider = StreamProvider<double>((ref) {
 bool isRealTrackId(String id) => id != 'auto' && id != 'no';
 
 /// Subtitle tracks the file actually carries — see [isRealTrackId]. The
-/// picker offers "Off" itself.
+/// picker offers "Off" itself, and lists external subtitles by where they
+/// came from; mpv counts those as tracks once they are loaded.
 final subtitleTracksProvider = StreamProvider<List<SubtitleTrack>>((ref) {
   final player = ref.watch(playerProvider);
   return player.stream.tracks.map(
     (tracks) => [
       for (final track in tracks.subtitle)
-        if (isRealTrackId(track.id)) track,
+        if (isRealTrackId(track.id) && track.title != externalSubtitleTitle)
+          track,
     ],
   );
 });
@@ -141,6 +144,13 @@ final audioTracksProvider = StreamProvider<List<AudioTrack>>((ref) {
 final currentSubtitleTrackProvider = StreamProvider<SubtitleTrack>((ref) {
   final player = ref.watch(playerProvider);
   return player.stream.track.map((track) => track.subtitle);
+});
+
+/// The subtitle lines on screen now: the main one, and a second if there is
+/// one.
+final subtitleLinesProvider = StreamProvider<List<String>>((ref) {
+  final player = ref.watch(playerProvider);
+  return player.stream.subtitle;
 });
 
 /// Provider for current audio track

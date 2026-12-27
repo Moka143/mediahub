@@ -1,10 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediahub/models/local_media_file.dart';
+import 'package:mediahub/models/subtitle_style.dart';
+import 'package:mediahub/providers/player_provider.dart';
 import 'package:mediahub/providers/settings_provider.dart';
 import 'package:mediahub/providers/subtitle_provider.dart';
 import 'package:mediahub/services/opensubtitles_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'player_test_fakes.dart';
 
 LocalMediaFile _file(String path, {String? show, int? season, int? episode}) =>
     LocalMediaFile(
@@ -76,7 +80,10 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       prefs = await SharedPreferences.getInstance();
       container = ProviderContainer(
-        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          playerProvider.overrideWithValue(FakePlayer()),
+        ],
       );
     });
 
@@ -137,6 +144,71 @@ void main() {
 
       expect(container.read(currentExternalSubtitleProvider), isNull);
       expect(selection().savedForCurrentFile(), isNull);
+    });
+
+    test('a shift is saved with the subtitle, and only with it', () async {
+      final a = _file('/library/A.mkv');
+      final delay = container.read(subtitleDelayProvider.notifier);
+      selection().beginFile(a);
+      await selection().choose(_sub('a-en'));
+      delay.shift(SubtitleDelayNotifier.bigStep);
+      delay.shift(-SubtitleDelayNotifier.step);
+      await pumpEventQueue();
+      expect(
+        selection().savedDelayForCurrentFile(),
+        const Duration(milliseconds: 900),
+      );
+      expect(selection().savedForCurrentFile()?.id, 'a-en');
+
+      // Picked again, it keeps its shift.
+      await selection().choose(_sub('a-en'));
+      expect(
+        selection().savedDelayForCurrentFile(),
+        const Duration(milliseconds: 900),
+      );
+
+      // Another subtitle has its own timing.
+      await selection().choose(_sub('a-fr'));
+      expect(container.read(subtitleDelayProvider), Duration.zero);
+      expect(selection().savedDelayForCurrentFile(), Duration.zero);
+    });
+
+    test('a shift stops at ten minutes', () {
+      final delay = container.read(subtitleDelayProvider.notifier);
+      delay.set(const Duration(hours: 1));
+      expect(
+        container.read(subtitleDelayProvider),
+        const Duration(minutes: 10),
+      );
+      delay.set(const Duration(hours: -1));
+      expect(
+        container.read(subtitleDelayProvider),
+        const Duration(minutes: -10),
+      );
+    });
+
+    test('the look is saved, and survives values it does not know', () async {
+      const style = SubtitleStyle(
+        sizePercent: 140,
+        heightPercent: 10,
+        background: SubtitleBackground.shadow,
+        color: SubtitleColor.yellow,
+      );
+      await container.read(subtitleStyleProvider.notifier).set(style);
+      final next = ProviderContainer(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+      );
+      addTearDown(next.dispose);
+      expect(next.read(subtitleStyleProvider), style);
+
+      expect(
+        SubtitleStyle.fromJson(const {
+          'size': 9000,
+          'height': 'top',
+          'color': 'mauve',
+        }),
+        const SubtitleStyle(sizePercent: SubtitleStyle.maxSize),
+      );
     });
 
     test('a sidecar file is a selectable subtitle like any other', () {

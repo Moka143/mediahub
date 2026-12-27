@@ -23,6 +23,10 @@ class _RecordingPlayerService extends PlayerService {
 
   @override
   Future<void> toggleMute() async => calls.add('toggleMute');
+
+  @override
+  Future<void> setSubtitleDelay(Duration delay) async =>
+      calls.add('subtitleDelay ${delay.inMilliseconds}');
 }
 
 KeyDownEvent _down(LogicalKeyboardKey key, {String? character}) => KeyDownEvent(
@@ -151,6 +155,9 @@ void main() {
         PlayerShortcutAction.volumeUp: 'volume ${PlayerService.volumeStep}',
         PlayerShortcutAction.volumeDown: 'volume ${-PlayerService.volumeStep}',
         PlayerShortcutAction.toggleMute: 'toggleMute',
+        PlayerShortcutAction.subtitlesEarlier: 'subtitleDelay -100',
+        // One step back from where the entry before left them.
+        PlayerShortcutAction.subtitlesLater: 'subtitleDelay 0',
         PlayerShortcutAction.toggleFullscreen: 'fullscreen',
         PlayerShortcutAction.back: 'exit',
         PlayerShortcutAction.showShortcuts: 'shortcuts',
