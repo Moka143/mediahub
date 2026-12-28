@@ -57,6 +57,9 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Memory leaks in the video plugin, fixed as it is built.
+include(media_kit_video_fixes.cmake)
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

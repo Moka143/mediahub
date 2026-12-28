@@ -35,8 +35,33 @@ target 'Runner' do
   end
 end
 
+# media_kit_video 2.0.1 keeps the old picture surfaces when a video has another
+# size than the one before, about 18 MB a video: its texture cache holds on to
+# them until it is told to let go. The plugin is built from a corrected copy of
+# the file; the package itself is left alone. If a newer version changes these
+# lines the install stops here: check whether it still needs the fix.
+def fix_media_kit_video(installer)
+  target = installer.pods_project.targets.find { |t| t.name == 'media_kit_video' }
+  file = target && target.source_build_phase.files_references.find { |f| f.display_name == 'TextureHW.swift' }
+  raise 'media_kit_video no longer builds TextureHW.swift, see macos/Podfile' unless file
+
+  dispose = <<-SWIFT
+  private func disposePixelBuffer() {
+    textureContexts.reinit(objects: [], skipCheckArgs: true)
+  SWIFT
+  code = File.read(file.real_path, encoding: 'UTF-8')
+  raise 'media_kit_video changed TextureHW.swift, see macos/Podfile' unless code.scan(dispose).length == 1
+
+  fixed = installer.sandbox.root + 'mediahub-media-kit' + 'TextureHW.swift'
+  fixed.dirname.mkpath
+  File.write(fixed, code.sub(dispose) { dispose + "    CVOpenGLTextureCacheFlush(textureCache, 0)\n" })
+  file.source_tree = 'SOURCE_ROOT'
+  file.path = 'mediahub-media-kit/TextureHW.swift'
+end
+
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
   end
+  fix_media_kit_video(installer)
 end
