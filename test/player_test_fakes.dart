@@ -130,6 +130,12 @@ class FakePlayer implements Player {
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
     calls.add('setSubtitleTrack ${track.id}');
     subtitleTracksSet.add(track);
+    // As media_kit does, whatever becomes of the track.
+    _state = _state.copyWith(
+      subtitle: const ['', ''],
+      track: _state.track.copyWith(subtitle: track),
+    );
+    subtitle.add(_state.subtitle);
     final native = platform;
     if (native is FakeNativePlayer) native.onSubtitleTrack(track);
   }
@@ -178,14 +184,20 @@ class FakeNativePlayer implements NativePlayer {
 
   int _lastSubtitleId = 0;
 
-  /// What mpv does with a track media_kit hands it: a path becomes a new
-  /// track if it can be read, and nothing changes if it cannot.
+  /// What mpv does with a track media_kit hands it.
   void onSubtitleTrack(SubtitleTrack track) {
-    if (!track.uri) {
+    if (track.uri) {
+      _addSubtitle(track.id);
+    } else {
       properties['sid'] = track.id;
-    } else if (!unreadableSubtitles.contains(track.id)) {
-      properties['sid'] = '${++_lastSubtitleId}';
     }
+  }
+
+  /// A path becomes a new track if it can be read, and nothing changes if it
+  /// cannot.
+  void _addSubtitle(String path) {
+    if (unreadableSubtitles.contains(path)) return;
+    properties['sid'] = '${++_lastSubtitleId}';
   }
 
   @override
@@ -208,7 +220,10 @@ class FakeNativePlayer implements NativePlayer {
   Future<void> command(
     List<String> command, {
     bool waitForInitialization = true,
-  }) async => player.calls.add(command.join(' '));
+  }) async {
+    player.calls.add(command.join(' '));
+    if (command.first == 'sub-add') _addSubtitle(command[1]);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

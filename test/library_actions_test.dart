@@ -218,8 +218,20 @@ void main() {
         ),
         isTrue,
       );
+
+      final elsewhere = _torrent(
+        hash: 'x',
+        savePath: '/downloads',
+        contentPath: '/downloads/Show.S01',
+      );
       expect(
-        torrentFileIs(t, file, 2, '/downloads/show.s01/episode.mkv'),
+        torrentFileIs(
+          elsewhere,
+          file,
+          2,
+          '/downloads/show.s01/episode.mkv',
+          path: p.posix,
+        ),
         isFalse,
         reason: 'case matters on a case-sensitive filesystem',
       );

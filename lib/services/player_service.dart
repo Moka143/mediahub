@@ -610,8 +610,17 @@ class PlayerService {
   }
 
   /// Set subtitle track
+  ///
+  /// media_kit is not asked for the [track] already showing, as after full
+  /// screen: it clears the line on screen each time, and mpv, for which
+  /// nothing changed, never sends that line again.
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
-    await _player.setSubtitleTrack(track);
+    final platform = _player.platform;
+    final showing =
+        platform is NativePlayer &&
+        _player.state.track.subtitle.id == track.id &&
+        await platform.getProperty('sid') == track.id;
+    if (!showing) await _player.setSubtitleTrack(track);
     await _drawPictureSubtitles(isPictureSubtitle(track));
   }
 
@@ -678,25 +687,27 @@ class PlayerService {
     // Already loaded — full screen re-applies the selection. Adding it again
     // downloaded it again, and left mpv another copy each time.
     if (previous != null && previous.path == path) {
+      if (await platform.getProperty('sid') == previous.id) return;
       await setSubtitleTrack(
         SubtitleTrack(previous.id, externalSubtitleTitle, null),
       );
       if (await platform.getProperty('sid') == previous.id) return;
     }
 
+    // Straight to mpv, not through media_kit: that clears the line on screen
+    // and reports the track as selected before mpv has read it. mpv only
+    // moves to a new track when there is one, so a failure changes nothing.
     final before = await platform.getProperty('sid');
-    await _player.setSubtitleTrack(
-      SubtitleTrack.uri(path, title: externalSubtitleTitle),
-    );
+    await platform.command([
+      'sub-add',
+      path,
+      'select',
+      externalSubtitleTitle,
+      'auto',
+    ]);
     if (generation != _generation) return;
-
-    // media_kit reports the track as selected whether or not mpv could read
-    // it. mpv itself only moves to a new track when there is one.
     final id = await platform.getProperty('sid');
     if (id == before || int.tryParse(id) == null) {
-      await _player.setSubtitleTrack(
-        before.isEmpty ? SubtitleTrack.no() : SubtitleTrack(before, null, null),
-      );
       throw SubtitleLoadException(path);
     }
     _externalSubtitle = (id: id, path: path);

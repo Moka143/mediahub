@@ -103,8 +103,59 @@ void main() {
       await service.loadExternalSubtitle('a.srt');
       player.calls.clear();
       await service.loadExternalSubtitle('a.srt');
-      expect(player.calls, isNot(contains('setSubtitleTrack a.srt')));
+      expect(player.calls, isEmpty);
       expect(mpv.properties['sid'], '1');
+
+      // …and again if mpv let go of it.
+      mpv.properties['sid'] = 'no';
+      await service.loadExternalSubtitle('a.srt');
+      expect(player.calls, isNot(contains(startsWith('sub-add'))));
+      expect(mpv.properties['sid'], '1');
+    });
+
+    test('the line on screen outlives what does not change it', () async {
+      // media_kit clears it whenever it is handed a track, and mpv only
+      // sends a line when it changes: the screen stayed empty until the next.
+      await open();
+      const embedded = SubtitleTrack('7', null, 'eng', codec: 'subrip');
+      await service.setSubtitleTrack(embedded);
+      mpv.unreadableSubtitles.add('gone.srt');
+      Future<void> failToLoad() => expectLater(
+        service.loadExternalSubtitle('gone.srt'),
+        throwsA(isA<SubtitleLoadException>()),
+      );
+
+      final lines = <List<String>>[];
+      final sub = player.stream.subtitle.listen(lines.add);
+      addTearDown(sub.cancel);
+
+      await service.setSubtitleTrack(embedded);
+      await failToLoad();
+      await pumpEventQueue();
+      expect(lines, isEmpty, reason: "one of the file's own tracks");
+      // What full screen puts back.
+      expect(player.state.track.subtitle, embedded);
+
+      await service.loadExternalSubtitle('a.srt');
+      lines.clear();
+      await service.loadExternalSubtitle('a.srt');
+      await failToLoad();
+      await pumpEventQueue();
+      expect(lines, isEmpty, reason: 'an external subtitle');
+    });
+
+    test('turning subtitles off clears the line', () async {
+      await open();
+      await service.loadExternalSubtitle('a.srt');
+      final lines = <List<String>>[];
+      final sub = player.stream.subtitle.listen(lines.add);
+      addTearDown(sub.cancel);
+      await service.setSubtitleTrack(SubtitleTrack.no());
+      await pumpEventQueue();
+      expect(lines, [
+        ['', ''],
+      ]);
+      expect(mpv.properties['sid'], 'no');
     });
 
     test('one that cannot be read says so and changes nothing', () async {
