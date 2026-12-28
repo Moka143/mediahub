@@ -80,6 +80,19 @@ jobs:
           if (-not (Test-Path $engine)) { throw "engine missing from bundle: $engine" }
           Write-Host "engine present: $((Get-Item $engine).Length) bytes"
 
+      - name: Verify the playback library is ours
+        shell: pwsh
+        # media_kit bundles a libmpv-2.dll of its own under the same name. If
+        # that one were packaged instead nothing would fail: Blu-ray subtitles
+        # and TrueHD sound would just quietly be gone again.
+        run: |
+          $pin = Select-String -Path windows\CMakeLists.txt -Pattern 'LIBMPV_SHA256 "([0-9a-f]{64})"'
+          $want = $pin.Matches[0].Groups[1].Value
+          $dll = "build\windows\x64\runner\Release\libmpv-2.dll"
+          $got = (Get-FileHash -Algorithm SHA256 $dll).Hash.ToLower()
+          if ($got -ne $want) { throw "libmpv-2.dll is $got, expected $want" }
+          Write-Host "libmpv-2.dll $got"
+
       - name: Package MSIX installer
         run: dart run msix:create --sign-msix false --install-certificate false
 

@@ -274,4 +274,5 @@ MIT — see [LICENSE](LICENSE).
 - [qBittorrent](https://www.qbittorrent.org/) — the alternative torrent backend
 - [TMDB](https://www.themoviedb.org/) — catalog metadata
 - [media_kit](https://pub.dev/packages/media_kit) — libmpv-backed Flutter player
+- [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) — the playback library itself (LGPL v3). On Windows it is our own build, so that Blu-ray subtitles and TrueHD play: `tool/libmpv/build.sh` names every source
 - [Flutter](https://flutter.dev/) and [Riverpod](https://riverpod.dev/)

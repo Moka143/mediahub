@@ -81,6 +81,20 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+# Our own libmpv-2.dll in place of media_kit's, which cannot decode Blu-ray
+# (PGS) subtitles or TrueHD sound. Built by tool/libmpv/build.sh; the hash is
+# what makes it the file that was tested, and a mismatch fails the build.
+# It has a repo of its own because the in-app updater offers whatever GitHub
+# calls the latest release here, and this must never be that.
+set(LIBMPV_URL "https://github.com/Moka143/mediahub-libmpv-test/releases/download/libmpv-1/libmpv-2.dll")
+set(LIBMPV_SHA256 "aa1a449301194e902f7ed81a9b8309e9e85a8d7a86461787f67dec38c34c4db8")
+set(LIBMPV_DLL "${CMAKE_BINARY_DIR}/mediahub-libmpv/libmpv-2.dll")
+file(DOWNLOAD "${LIBMPV_URL}" "${LIBMPV_DLL}"
+  EXPECTED_HASH SHA256=${LIBMPV_SHA256}
+  TLS_VERIFY ON)
+list(FILTER PLUGIN_BUNDLED_LIBRARIES EXCLUDE REGEX "/libmpv-2\\.dll$")
+list(APPEND PLUGIN_BUNDLED_LIBRARIES "${LIBMPV_DLL}")
+
 if(PLUGIN_BUNDLED_LIBRARIES)
   install(FILES "${PLUGIN_BUNDLED_LIBRARIES}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
